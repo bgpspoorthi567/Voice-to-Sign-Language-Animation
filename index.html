@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Voice → Sign Language</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7fb;
+    --panel: #ffffff;
+    --border: #dde1ea;
+    --text: #1a1d26;
+    --muted: #6b7280;
+    --accent: #4f46e5;
+    --accent-soft: #eef0ff;
+    --live: #dc2626;
+
+    /* Figure palette. The 3D renderer reads these through palette() in
+       hand.js, so this block is where the character's colours are chosen:
+       warm peach skin, a pink tee under blue denim dungarees, mid-brown hair.
+       (flat.js carries its own palette and is unaffected.) */
+    --skin: #f8cfa8;
+    --skin-edge: #c07d4c;
+    --skin-shade: #e0ab7f;
+    --skin-light: #ffe6cb;
+    --crease: #b9764a;
+    --shirt: #f2879f;
+    --shirt-dark: #d96a85;
+    --hair: #6d4226;
+    --hair-light: #8a5934;
+    --hair-dark: #4a2c18;
+    --shirt-light: #ffb3c6;
+    --skin-deep: #a86436;
+    --lash: #2d1b10;
+    --iris-light: #7d5232;
+    --lip-top: #b0554d;
+    --lip-bottom: #d9837a;
+    --brow: #8a6140;
+    --line: #c07d4c;
+    --sclera: #fffaf4;
+    --iris: #55331c;
+    --pupil: #150d07;
+    --mouth: #c4665c;
+    --mouth-inner: #7d2f2e;
+    --teeth: #fffaf4;
+    --tongue: #d4726f;
+    --blush: rgba(242,137,127,0.46);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1117;
+      --panel: #171a22;
+      --border: #272b36;
+      --text: #e8eaf0;
+      --muted: #939aa9;
+      --accent: #818cf8;
+      --accent-soft: #1e2140;
+      /* Figure colours are deliberately not overridden here. The character
+         should be the same character on a dark page; only the UI changes. */
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+  }
+  /* The avatar is the page. It sits dead centre of the viewport at as large a
+     size as the height allows, and everything needed to drive it is docked in
+     a narrow rail on the right. Both are fixed rather than laid out in flow,
+     so the figure stays centred on the screen itself rather than centred in
+     whatever space the controls happen to leave over. */
+  .wrap { max-width: none; margin: 0; padding: 0; }
+  header {
+    position: fixed; top: 14px; left: 18px; z-index: 10;
+    opacity: 0.5; pointer-events: none;
+  }
+  h1 { font-size: 13px; margin: 0; letter-spacing: 0.01em; font-weight: 600; }
+  .sub { display: none; }
+
+  .grid { display: block; }
+
+  .stage-panel {
+    position: fixed;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    height: 94vh;
+    /* Explicit, and derived from the height rather than the content. A
+       shrink-to-fit panel takes its width from the canvas's intrinsic size,
+       which is its pixel buffer, which resize() sets from the CSS width — so
+       the element doubles on every resize. 70vh is the figure's 524:700 ratio
+       applied to the panel height; the cap keeps it clear of the rail. */
+    width: min(70vh, calc(100vw - 560px));
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  /* Both axes definite: width from the panel, height from the leftover flex
+     space (basis 0, so it never consults the canvas's own size). Nothing here
+     may derive from the canvas's intrinsic dimensions — see above. The figure
+     is not distorted by a slightly-off box: the renderer scales by
+     min(w/stage, h/stage) and centres. */
+  .stage-panel #stage {
+    width: 100%;
+    height: auto;
+    flex: 1 1 0;
+    min-height: 0;
+    aspect-ratio: auto;
+  }
+
+  .controls {
+    position: fixed;
+    top: 50%; right: 14px;
+    transform: translateY(-50%);
+    z-index: 20;
+    width: 232px;
+    max-height: 96vh;
+    overflow-y: auto;
+    font-size: 12px;
+  }
+  .controls .panel { padding: 10px; border-radius: 11px; }
+  /* The readout rail mirrors the controls on the other side of the stage.
+     Both are fixed, because the stage between them is: it is centred in the
+     viewport rather than sitting in the flow, so a panel added to the flow
+     lands underneath it. This one starts below the header instead of being
+     vertically centred, since the header is left-aligned and would otherwise
+     be behind it. */
+  .readout {
+    position: fixed;
+    top: 72px; bottom: 14px; left: 14px;
+    z-index: 20;
+    width: 250px;
+    overflow-y: auto;
+    font-size: 12px;
+  }
+  .readout .panel { padding: 10px; border-radius: 11px; }
+  .readout h2 { margin-bottom: 8px; }
+  .controls .panel + .panel { margin-top: 9px; }
+  .controls h2 { font-size: 9.5px; margin-bottom: 7px; }
+  .controls button { font-size: 12px; padding: 6px 10px; border-radius: 7px; }
+  .controls select, .controls textarea { font-size: 12px; padding: 6px 7px; border-radius: 7px; }
+  .controls textarea { min-height: 46px; }
+  .controls .row { gap: 6px; }
+  .controls .note { font-size: 10.5px; margin-top: 6px; line-height: 1.4; }
+  .controls .examples { gap: 5px; margin-top: 7px; }
+  .controls .example { font-size: 10.5px; padding: 4px 7px; }
+  .controls #interim { font-size: 11.5px; min-height: 0; }
+  .controls #transcript { font-size: 11.5px; max-height: 74px; }
+
+  /* Narrow screens: the rail cannot sit beside the figure, so it goes back to
+     the bottom of the page and the stage returns to normal flow. */
+  @media (max-width: 720px) {
+    .wrap { padding: 12px; }
+    .stage-panel { position: static; transform: none; height: auto; width: auto; }
+    .stage-panel #stage { aspect-ratio: 524 / 700; width: 100%; }
+    .controls { position: static; transform: none; width: auto; max-height: none; margin-top: 12px; }
+    header { position: static; opacity: 1; margin-bottom: 10px; }
+  }
+
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px;
+  }
+  .panel + .panel { margin-top: 14px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+
+  #stage { width: 100%; aspect-ratio: 524 / 700; display: block; border-radius: 10px; }
+
+  /* Listening.
+     The stage is already centred and as tall as the viewport allows, so there
+     is nothing to grow into — forcing it to a fixed 80% here would make the
+     avatar smaller, not bigger. What listening changes instead is everything
+     else: the page dims and the figure is the only lit thing on screen. */
+  .stage-panel.expanded {
+    z-index: 60;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+  }
+  #veil {
+    position: fixed;
+    inset: 0;
+    background: rgba(6, 8, 14, 0.55);
+    z-index: 55;
+  }
+  #veil[hidden] { display: none; }
+
+  /* Only reachable while expanded — the overlay covers the main mic button. */
+  #stopBig { display: none; font-size: 13px; padding: 5px 11px; }
+  .stage-panel.expanded #stopBig { display: inline-flex; }
+
+  .nowbar { display: flex; align-items: baseline; gap: 10px; padding: 10px 4px 0; border-top: 1px solid var(--border); margin-top: 10px; }
+  #now { font-size: 20px; font-weight: 650; letter-spacing: 0.02em; }
+  #nowKind { font-size: 12px; color: var(--muted); }
+  #status { margin-left: auto; font-size: 12px; color: var(--muted); }
+  .facebar { min-height: 18px; padding: 2px 4px 0; font-size: 12.5px; color: var(--accent); font-weight: 550; }
+
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  button {
+    font: inherit; font-weight: 550; cursor: pointer;
+    background: var(--accent); color: #fff; border: 0;
+    border-radius: 9px; padding: 9px 14px;
+  }
+  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.live { background: var(--live); }
+  select, textarea {
+    font: inherit; color: var(--text); background: var(--bg);
+    border: 1px solid var(--border); border-radius: 9px; padding: 9px 10px;
+  }
+  textarea { width: 100%; resize: vertical; min-height: 68px; }
+
+  .note { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; }
+  #interim { color: var(--muted); font-style: italic; min-height: 20px; font-size: 14px; }
+  #transcript { max-height: 120px; overflow-y: auto; font-size: 14px; }
+  #transcript .line { padding: 3px 0; border-bottom: 1px dashed var(--border); }
+
+  #plan { display: flex; flex-wrap: wrap; gap: 7px; }
+  .chip {
+    display: inline-flex; flex-direction: column; gap: 1px;
+    padding: 5px 10px; border-radius: 8px; font-size: 13.5px; font-weight: 550;
+    border: 1px solid var(--border); background: var(--bg);
+  }
+  .chip em { font-style: normal; font-size: 10px; font-weight: 500; color: var(--muted); letter-spacing: 0.03em; }
+  .chip-sign { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+  .chip.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .chip.active em { color: rgba(255,255,255,0.8); }
+  .muted { color: var(--muted); }
+
+  .examples { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+  /* Document upload. The drop zone is a label wrapping a hidden file input, so
+     one element is both the click target and the drop target and the keyboard
+     still reaches it. */
+  .drop { display: block; border: 1.5px dashed var(--border); border-radius: 10px;
+          padding: 16px 12px; text-align: center; cursor: pointer; color: var(--muted);
+          font-size: 13px; transition: border-color .15s, background .15s; }
+  .drop:hover, .drop.over { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+  .drop input { display: none; }
+  .drop b { color: var(--text); font-weight: 600; }
+  #docStat { font-size: 12.5px; margin: 10px 0 0; }
+  #docStat .warn { color: var(--live); font-weight: 600; }
+  .bar { height: 4px; border-radius: 3px; background: var(--border); overflow: hidden; margin-top: 10px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .example { background: var(--accent-soft); color: var(--accent); border: 0; font-size: 13px; padding: 6px 11px; font-weight: 550; }
+
+  .speed { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+  input[type=range] { accent-color: var(--accent); flex: 1; min-width: 120px; }
+
+  .markers { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--muted); }
+  .markers li { margin-bottom: 4px; }
+  .markers b { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="veil" hidden></div>
+  <header>
+    <h1>Voice → Sign Language</h1>
+    <p class="sub">Speak, and the avatar signs it: the sentence is rewritten into ASL gloss order, known words become lexical signs, and the face carries the grammar.</p>
+  </header>
+
+  <div class="grid">
+    <div>
+      <div class="panel stage-panel" id="stagePanel">
+        <canvas id="stage"></canvas>
+        <div class="nowbar">
+          <span id="now">—</span>
+          <span id="nowKind"></span>
+          <span id="nowFace"></span>
+          <button id="stopBig" class="ghost">■ Stop listening</button>
+          <span id="status">idle</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="readout">
+      <div class="panel">
+        <h2>Sign plan</h2>
+        <div id="plan"><span class="muted">Nothing to sign yet.</span></div>
+        <div class="row" style="margin-top:12px">
+          <button id="replay" class="ghost">↻ Replay</button>
+          <label class="note" style="margin:0">Speed
+            <input type="range" id="speed" min="0.4" max="1.6" step="0.05" value="1">
+            <span id="speedVal">1.00×</span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="panel">
+        <h2>Voice input</h2>
+        <div class="row">
+          <button id="mic">● Start listening</button>
+          <select id="lang">
+            <option value="en-US">English (US)</option>
+            <option value="en-GB">English (UK)</option>
+            <option value="en-IN">English (India)</option>
+            <option value="en-AU">English (Australia)</option>
+          </select>
+        </div>
+        <p class="note" id="micNote">Uses the browser's speech recognition. Must be served over http://localhost or https for the mic to work.</p>
+        <div id="interim"></div>
+        <div id="transcript"></div>
+      </div>
+
+      <div class="panel">
+        <h2>Or type it</h2>
+        <textarea id="input" placeholder="Type anything — e.g. hello my name is Alex"></textarea>
+        <div class="row" style="margin-top:10px">
+          <button id="signBtn">Sign it</button>
+        </div>
+        <div class="examples">
+          <button class="example">hello my name is Alex</button>
+          <button class="example">thank you</button>
+          <button class="example">please help me</button>
+          <button class="example">what is your name</button>
+          <button class="example">I don't understand</button>
+          <button class="example">yesterday I went to school</button>
+          <button class="example">I love sign language</button>
+          <button class="example">where is the water</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Or sign a document</h2>
+        <label class="drop" id="drop">
+          <input type="file" id="docFile" accept=".txt,.md,.markdown,.csv,.text,.log,.docx">
+          <b>Choose a file</b> or drop it here<br>.txt · .md · .docx
+        </label>
+        <p id="docStat" class="muted">No document loaded.</p>
+        <div class="bar" id="docBar" hidden><i></i></div>
+        <div class="row" style="margin-top:10px">
+          <button id="docSign" disabled>Sign document</button>
+          <button id="docStop" class="ghost" disabled>■ Stop</button>
+        </div>
+      </div>
+
+
+
+
+
+    </div>
+  </div>
+</div>
+
+<script src="signs.js"></script>
+<script src="lexicon.js"></script>
+<script src="asl.js"></script>
+<script src="face.js"></script>
+<script src="hand.js"></script>
+<script src="docs.js"></script>
+<script src="app.js"></script>
+<script src="flat.js"></script>
+<script type="module" src="scene3d.js"></script>
+</body>
+</html>
